@@ -4,10 +4,24 @@ exports.notFound = (req, res, next) => {
 
 // eslint-disable-next-line no-unused-vars
 exports.errorHandler = (err, req, res, next) => {
-  const status = err.status || 500;
-  const message = status === 500 ? 'Internal server error' : err.message;
+  let status = err.status || err.statusCode || 500;
+  let message = err.message;
 
-  if (status === 500) console.error(err);
+  // MongoDB duplicate key (unique index violated)
+  if (err.code === 11000) {
+    status = 409;
+    message = 'Duplicate value';
+  }
+
+  // Mongoose schema validation failed
+  if (err.name === 'ValidationError') {
+    status = 400;
+  }
+
+  if (status >= 500) {
+    console.error(err);
+    message = 'Internal server error';
+  }
 
   res.status(status).json({ error: message });
 };
