@@ -1,6 +1,12 @@
 const crypto = require('crypto');
 
-// Returns a random URL-safe code, e.g. "aB3xK9"
-module.exports = function generateCode(length = 6) {
-  return crypto.randomBytes(length).toString('base64url').slice(0, length);
+const ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+module.exports = function generateCode(length = 7) {
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += ALPHABET[crypto.randomInt(ALPHABET.length)];
+  }
+  return code;
 };
