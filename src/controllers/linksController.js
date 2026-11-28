@@ -1,73 +1,55 @@
-const generateCode = require("../utils/generateCode");
-
-// In-memory storage for now: code -> { url, clicks, createdAt, lastVisitedAt }
-// TODO: replace with SQLite later
-const links = new Map();
+const Link = require('../models/Link');
+const generateCode = require('../utils/generateCode');
 
 const MAX_RETRIES = 5;
 
 function isValidHttpUrl(value) {
-  if (typeof value !== "string") return false;
+  if (typeof value !== 'string') return false;
   try {
     const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     return false;
   }
 }
 
 function buildShortUrl(req, code) {
-  return `${req.protocol}://${req.get("host")}/${code}`;
+  const base = process.env.BASE_URL || `${req.protocol}://${req.get('host')}`;
+  return `${base}/${code}`;
 }
 
 // POST /api/links
-exports.createLink = (req, res, next) => {
+exports.createLink = async (req, res, next) => {
   try {
     const url = req.body && req.body.url;
-
     if (!isValidHttpUrl(url)) {
-      return res
-        .status(400)
-        .json({ error: "A valid http/https url is required" });
+      return res.status(400).json({ error: 'A valid http/https url is required' });
     }
 
-    let code;
-    let attempts = 0;
-    do {
-      code = generateCode();
-      attempts++;
-    } while (links.has(code) && attempts < MAX_RETRIES);
-
-    if (links.has(code)) {
-      return res
-        .status(500)
-        .json({ error: "Could not generate a unique code, try again" });
+    for (let i = 0; i < MAX_RETRIES; i++) {
+      const code = generateCode();
+      try {
+        await Link.create({ code, url });
+        return res.status(201).json({ code, shortUrl: buildShortUrl(req, code) });
+      } catch (err) {
+        if (err.code !== 11000) throw err;
+      }
     }
-
-    links.set(code, {
-      url,
-      clicks: 0,
-      createdAt: new Date().toISOString(),
-      lastVisitedAt: null,
-    });
-
-    return res.status(201).json({ code, shortUrl: buildShortUrl(req, code) });
+    return res.status(500).json({ error: 'Could not generate a unique code, try again' });
   } catch (err) {
     next(err);
   }
 };
 
 // GET /:code
-exports.redirectToOriginal = (req, res, next) => {
+exports.redirectToOriginal = async (req, res, next) => {
   try {
-    const link = links.get(req.params.code);
-    if (!link) {
-      return res.status(404).json({ error: "Link not found" });
-    }
-
-    link.clicks += 1;
-    link.lastVisitedAt = new Date().toISOString();
-
+    const link = await Link.findOneAndUpdate(
+      { code: req.params.code },
+      { $inc: { clicks: 1 }, $set: { lastVisitedAt: new Date() } },
+      { new: true }
+    );
+    if (!link) return res.status(404).json({ error: 'Link not found' });
     return res.redirect(302, link.url);
   } catch (err) {
     next(err);
@@ -75,13 +57,10 @@ exports.redirectToOriginal = (req, res, next) => {
 };
 
 // GET /api/links/:code/stats
-exports.getStats = (req, res, next) => {
+exports.getStats = async (req, res, next) => {
   try {
-    const link = links.get(req.params.code);
-    if (!link) {
-      return res.status(404).json({ error: "Link not found" });
-    }
-
+    const link = await Link.findOne({ code: req.params.code }).lean();
+    if (!link) return res.status(404).json({ error: 'Link not found' });
     const { clicks, createdAt, lastVisitedAt } = link;
     return res.json({ clicks, createdAt, lastVisitedAt });
   } catch (err) {
@@ -90,31 +69,31 @@ exports.getStats = (req, res, next) => {
 };
 
 // GET /api/links
-exports.listLinks = (req, res, next) => {
+exports.listLinks = async (req, res, next) => {
   try {
-    const all = Array.from(links.entries()).map(([code, link]) => ({
-      code,
-      shortUrl: buildShortUrl(req, code),
-      ...link,
-    }));
-    return res.json(all);
+    const links = await Link.find().sort({ createdAt: -1 }).lean();
+    return res.json(
+      links.map((l) => ({
+        code: l.code,
+        shortUrl: buildShortUrl(req, l.code),
+        url: l.url,
+        clicks: l.clicks,
+        createdAt: l.createdAt,
+        lastVisitedAt: l.lastVisitedAt,
+      }))
+    );
   } catch (err) {
     next(err);
   }
 };
 
 // DELETE /api/links/:code
-exports.deleteLink = (req, res, next) => {
+exports.deleteLink = async (req, res, next) => {
   try {
-    const existed = links.delete(req.params.code);
-    if (!existed) {
-      return res.status(404).json({ error: "Link not found" });
-    }
+    const deleted = await Link.findOneAndDelete({ code: req.params.code });
+    if (!deleted) return res.status(404).json({ error: 'Link not found' });
     return res.status(204).send();
   } catch (err) {
     next(err);
   }
 };
-
-// Exported so tests can reset the store
-exports._links = links;
